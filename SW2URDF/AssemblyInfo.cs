@@ -47,7 +47,14 @@ using System.Reflection;
 // You can specify all the values or you can default the Revision and Build Numbers
 // by using the '*' as shown below:
 
+#if SW2025
+[assembly: System.Runtime.CompilerServices.InternalsVisibleTo("Checks")]
+// Match the COM registration of the installed 1.6.1 build.
+[assembly: AssemblyVersion("1.6.7995.38578")]
+[assembly: AssemblyInformationalVersion("master-sw2025-review.3")]
+#else
 [assembly: AssemblyVersion("1.6.*")]
+#endif
 //
 // In order to sign your assembly you must specify a key to use. Refer to the
 // Microsoft .NET Framework documentation for more information on assembly signing.

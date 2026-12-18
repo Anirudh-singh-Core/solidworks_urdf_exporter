@@ -1,4 +1,4 @@
-﻿/*
+/*
 Copyright (c) 2015 Stephen Brawner
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -43,10 +43,7 @@ namespace SW2URDF.URDFExport
             {
                 model.ClearSelection2(true);
             }
-            SelectionMgr manager = model.SelectionManager;
-            SelectData data = manager.CreateSelectData();
-            data.Mark = mark;
-            SelectComponents(model, Link.SWComponents, false);
+            SelectComponents(model, Link.SWComponents, false, mark);
             foreach (Link child in Link.Children)
             {
                 SelectComponents(model, child, false, mark);
@@ -55,7 +52,8 @@ namespace SW2URDF.URDFExport
 
         //Selects components from a list.
         public static void SelectComponents(
-            ModelDoc2 model, List<Component2> components, bool clearSelection = true, int mark = -1)
+            ModelDoc2 model, List<Component2> components, bool clearSelection = true, int mark = -1,
+            bool requireAll = false)
         {
             if (clearSelection)
             {
@@ -64,9 +62,14 @@ namespace SW2URDF.URDFExport
             SelectionMgr manager = model.SelectionManager;
             SelectData data = manager.CreateSelectData();
             data.Mark = mark;
+            int position = 0;
             foreach (Component2 component in components)
             {
-                component.Select4(true, data, false);
+                if (requireAll) SessionTrace.Note("Selecting component", (++position) + " of " + components.Count);
+                bool selected = component != null && component.Select4(true, data, false);
+                if (requireAll && !selected)
+                    throw new System.InvalidOperationException(
+                        "A link component could not be selected. Check missing or suppressed parts.");
             }
         }
 
@@ -77,16 +80,13 @@ namespace SW2URDF.URDFExport
             ModelDoc2 model, List<Component2> Components, int Mark = -1)
         {
             SelectionMgr selectionManager = model.SelectionManager;
-            Components.Clear();
-            for (int i = 0; i < selectionManager.GetSelectedObjectCount2(Mark); i++)
-            {
-                object obj = selectionManager.GetSelectedObject6(i + 1, Mark);
-                Component2 comp = (Component2)obj;
-                if (comp != null)
+            SelectionSnapshot.Read(Components,
+                () => selectionManager.GetSelectedObjectCount2(Mark),
+                i =>
                 {
-                    Components.Add(comp);
-                }
-            }
+                    SessionTrace.Note("Reading component", "Index " + i);
+                    return selectionManager.GetSelectedObject6(i, Mark) as Component2;
+                });
         }
 
         //finds all the hidden components, which will be added to a new display state. Also
@@ -110,15 +110,19 @@ namespace SW2URDF.URDFExport
         {
             AssemblyDoc assyDoc = (AssemblyDoc)model;
             List<Component2> componentsToShow = new List<Component2>();
+            List<Component2> componentsToHide = new List<Component2>();
+            var hidden = new HashSet<string>(hiddenComponents);
             object[] varComps = assyDoc.GetComponents(false);
             foreach (Component2 comp in varComps)
             {
-                if (!hiddenComponents.Contains(comp.Name2))
+                if (!hidden.Contains(comp.Name2))
                 {
                     componentsToShow.Add(comp);
                 }
+                else if (!comp.IsHidden(false)) componentsToHide.Add(comp);
             }
-            ShowComponents(model, componentsToShow);
+            if (componentsToShow.Count != 0) ShowComponents(model, componentsToShow);
+            if (componentsToHide.Count != 0) HideComponents(model, componentsToHide);
         }
 
         //Shows the components in the list. Useful  for exporting STLs

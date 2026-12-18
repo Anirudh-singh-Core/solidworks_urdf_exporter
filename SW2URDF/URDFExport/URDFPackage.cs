@@ -1,4 +1,4 @@
-﻿/*
+/*
 Copyright (c) 2015 Stephen Brawner
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -69,9 +69,9 @@ namespace SW2URDF.URDFExport
             WindowsConfigYAML = WindowsConfigDirectory + @"joint_names_" + name + ".yaml";
         }
 
-        public void CreateDirectories()
+        public void CreateDirectories(bool announce = true)
         {
-            MessageBox.Show("Creating URDF Package \"" +
+            if (announce) MessageBox.Show("Creating URDF Package \"" +
                 PackageName + "\" at:\n" + WindowsPackageDirectory);
             if (!Directory.Exists(WindowsPackageDirectory))
             {
@@ -121,11 +121,8 @@ namespace SW2URDF.URDFExport
             {
                 file.Write("controller_joint_names: " + "[");
 
-                foreach (String name in jointNames)
-                {
-                    file.Write("'" + name + "', ");
-                }
-
+                var names = Array.FindAll(jointNames,n => !string.IsNullOrWhiteSpace(n));
+                file.Write(string.Join(", ", Array.ConvertAll(names, n => "'" + n.Replace("'", "''") + "'")));
                 file.WriteLine("]");
             }
         }

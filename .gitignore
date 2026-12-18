@@ -332,3 +332,9 @@ ASALocalRun/
 *.zip
 
 SW2URDF/Versioning/VersionInfo.cs
+# SOLIDWORKS 2025 build outputs and local recovery data
+/build/
+*.picks
+*.health.log
+*.working-R2
+*.original-161

@@ -2,7 +2,13 @@
 
 Authored and maintained by [Stephen Brawner](brawner@gmail.com). Past supporters include [PickNik Consulting](https://picknik.ai), Verb Surgical, Open Robotics, and Willow Garage. 
 
-## Latest Release
+## SOLIDWORKS 2025 (R3, experimental)
+
+This fork adds a selection monitor and draft recovery, a joint checklist, and validation of URDF and STL files before replacing an existing package.
+
+See the [R3 guide](R3.md) for the build, installation, testing and rollback steps. The upgrade utility requires the exact R2 binaries identified in `Diagnostics/Patch.cs`. It cannot upgrade a stock 1.6.1 installation directly. The offline tests do not exercise a live SOLIDWORKS session.
+
+## Upstream releases
 
 **SolidWorks 2021**
 

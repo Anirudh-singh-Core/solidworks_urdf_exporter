@@ -206,13 +206,8 @@ namespace SW2URDF.SW
 
             #endregion Setup the Command Manager
 
-            #region Setup the Event Handlers
-            logger.Info("Adding event handlers");
-            SwEventPtr = (SldWorks)SwApp;
-            OpenDocs = new Hashtable();
-            AttachEventHandlers();
-
-            #endregion Setup the Event Handlers
+            // Template document/view subscriptions only tracked more subscriptions.
+            // PropertyManager callbacks are registered separately when opening a page.
 
             logger.Info("Connecting plugin to SolidWorks");
             return true;
@@ -221,7 +216,9 @@ namespace SW2URDF.SW
         public bool DisconnectFromSW()
         {
             RemoveCommandMgr();
-            DetachEventHandlers();
+            activePage?.StopRecovery();
+            activePage = null;
+            SessionTrace.Stop("Add-in disconnected");
 
             Marshal.ReleaseComObject(CmdMgr);
             CmdMgr = null;
@@ -260,7 +257,7 @@ namespace SW2URDF.SW
                 logger.Error("Failure to add menu item 'Export as URDF' to menu 'Tools'");
                 return;
             }
-            logger.Info("Adding Assembly export to file menu");
+            logger.Info("Adding Assembly export to Tools menu");
             ret = SwApp.AddMenuItem5((int)swDocumentTypes_e.swDocPART, add_in_id_, "Export as URDF@&Tools",
                 -1, "PartURDFExporter", "", "Export part as URDF file", images);
             if (ret < 0)
@@ -269,7 +266,7 @@ namespace SW2URDF.SW
                 return;
             }
 
-            logger.Info("Adding Part export to file menu");
+            logger.Info("Adding Part export to Tools menu");
         }
 
         public int ToolbarEnableMethod()
@@ -278,10 +275,10 @@ namespace SW2URDF.SW
         }
         public void RemoveCommandMgr()
         {
-            SwApp.RemoveMenu((int)swDocumentTypes_e.swDocASSEMBLY, "Export as URDF@&File", "");
-            logger.Info("Removing assembly export from file menu");
-            SwApp.RemoveMenu((int)swDocumentTypes_e.swDocPART, "Export as URDF@&File", "");
-            logger.Info("Removing part export from file menu");
+            SwApp.RemoveMenu((int)swDocumentTypes_e.swDocASSEMBLY, "Export as URDF@&Tools", "");
+            logger.Info("Removing assembly export from Tools menu");
+            SwApp.RemoveMenu((int)swDocumentTypes_e.swDocPART, "Export as URDF@&Tools", "");
+            logger.Info("Removing part export from Tools menu");
         }
 
         #endregion UI Methods
@@ -333,17 +330,40 @@ namespace SW2URDF.SW
             }
         }
 
+        private ExportPropertyManager activePage;
+
         public void SetupPropertyManager()
         {
+            if (activePage != null) return;
+            SessionTrace.Start();
+            try
+            {
+                OpenConfiguration();
+            }
+            catch (Exception ex)
+            {
+                activePage = null;
+                SessionTrace.Fail("Opening configuration", ex);
+                SessionTrace.Stop("Setup failed");
+                throw;
+            }
+        }
+
+        private void OpenConfiguration()
+        {
             ExportPropertyManager pm = new ExportPropertyManager((SldWorks)SwApp);
+            SessionTrace.Note("Loading link tree");
             logger.Info("Loading config tree");
             bool success = pm.LoadConfigTree();
 
             if (success)
             {
                 logger.Info("Showing property manager");
+                activePage = pm;
+                pm.Finished = () => { if (ReferenceEquals(activePage, pm)) activePage = null; };
                 pm.Show();
             }
+            else SessionTrace.Stop("Configuration not loaded");
         }
 
         public void SetupPartExporter()
@@ -366,6 +386,7 @@ namespace SW2URDF.SW
                 PartExportForm exportForm = new PartExportForm((SldWorks)SwApp);
                 logger.Info("Showing part");
                 exportForm.Show();
+
             }
         }
 

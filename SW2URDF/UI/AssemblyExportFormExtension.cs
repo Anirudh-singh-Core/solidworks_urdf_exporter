@@ -147,45 +147,7 @@ namespace SW2URDF.UI
                 }
             }
 
-            if (joint != null && (joint.Type == "revolute" || joint.Type == "continuous"))
-            {
-                labelLowerLimit.Text = "lower (rad)";
-                labelLimitUpper.Text = "upper (rad)";
-                labelEffort.Text = "effort (N-m)";
-                labelVelocity.Text = "velocity (rad/s)";
-                labelFriction.Text = "friction (N-m)";
-                labelDamping.Text = "damping (N-m-s/rad)";
-                labelSoftLower.Text = "soft lower limit (rad)";
-                labelSoftUpper.Text = "soft upper limit (rad)";
-                labelKPosition.Text = "k position";
-                labelKVelocity.Text = "k velocity";
-            }
-            else if (joint != null && joint.Type == "prismatic")
-            {
-                labelLowerLimit.Text = "lower (m)";
-                labelLimitUpper.Text = "upper (m)";
-                labelEffort.Text = "effort (N)";
-                labelVelocity.Text = "velocity (m/s)";
-                labelFriction.Text = "friction (N)";
-                labelDamping.Text = "damping (N-s/m)";
-                labelSoftLower.Text = "soft lower limit (m)";
-                labelSoftUpper.Text = "soft upper limit (m)";
-                labelKPosition.Text = "k position";
-                labelKVelocity.Text = "k velocity";
-            }
-            else
-            {
-                labelLowerLimit.Text = "lower";
-                labelLimitUpper.Text = "upper";
-                labelEffort.Text = "effort";
-                labelVelocity.Text = "velocity";
-                labelFriction.Text = "friction";
-                labelDamping.Text = "damping";
-                labelSoftLower.Text = "soft lower limit";
-                labelSoftUpper.Text = "soft upper limit";
-                labelKPosition.Text = "k position";
-                labelKVelocity.Text = "k velocity";
-            }
+            UpdateUnits(joint.Type);
             comboBoxOrigin.Items.Clear();
             List<string> originNames = Exporter.GetRefCoordinateSystems();
             comboBoxOrigin.Items.AddRange(originNames.ToArray());
@@ -224,6 +186,51 @@ namespace SW2URDF.UI
                 comboBoxAxis.SelectedIndex = comboBoxAxis.FindStringExact(joint.AxisName);
             }
             AutoUpdatingForm = false;
+        }
+
+        private void UpdateUnits(string type)
+        {
+            LimitRequiredLabel.Visible = type == "revolute" || type == "prismatic";
+            AxisRequiredLabel.Visible = JointReview.UsesAxis(type);
+            if ((type == "revolute" || type == "continuous"))
+            {
+                labelLowerLimit.Text = "lower (rad)";
+                labelLimitUpper.Text = "upper (rad)";
+                labelEffort.Text = "effort (N-m)";
+                labelVelocity.Text = "velocity (rad/s)";
+                labelFriction.Text = "friction (N-m)";
+                labelDamping.Text = "damping (N-m-s/rad)";
+                labelSoftLower.Text = "soft lower limit (rad)";
+                labelSoftUpper.Text = "soft upper limit (rad)";
+                labelKPosition.Text = "k position";
+                labelKVelocity.Text = "k velocity";
+            }
+            else if (type == "prismatic")
+            {
+                labelLowerLimit.Text = "lower (m)";
+                labelLimitUpper.Text = "upper (m)";
+                labelEffort.Text = "effort (N)";
+                labelVelocity.Text = "velocity (m/s)";
+                labelFriction.Text = "friction (N)";
+                labelDamping.Text = "damping (N-s/m)";
+                labelSoftLower.Text = "soft lower limit (m)";
+                labelSoftUpper.Text = "soft upper limit (m)";
+                labelKPosition.Text = "k position";
+                labelKVelocity.Text = "k velocity";
+            }
+            else
+            {
+                labelLowerLimit.Text = "lower";
+                labelLimitUpper.Text = "upper";
+                labelEffort.Text = "effort";
+                labelVelocity.Text = "velocity";
+                labelFriction.Text = "friction";
+                labelDamping.Text = "damping";
+                labelSoftLower.Text = "soft lower limit";
+                labelSoftUpper.Text = "soft upper limit";
+                labelKPosition.Text = "k position";
+                labelKVelocity.Text = "k velocity";
+            }
         }
 
         public static void FillBlank(Control[] boxes)
@@ -277,6 +284,7 @@ namespace SW2URDF.UI
         //Saves data from text boxes back into a joint
         public void SaveJointDataFromPropertyBoxes(Joint Joint)
         {
+            edits[Joint] = Array.ConvertAll(motion, t => t.Text);
             Joint.Update(textBoxJointName, comboBoxJointType);
 
             Joint.Parent.Update(labelParent);
@@ -297,7 +305,8 @@ namespace SW2URDF.UI
                               textBoxAxisZ);
 
             Joint.Limit.SetRequired(Joint.Type == "revolute" || Joint.Type == "prismatic");
-            Joint.Limit.SetValues(textBoxLimitLower,
+            if (Joint.Type == "fixed" || Joint.Type == "floating") Joint.Limit.Unset();
+            else Joint.Limit.SetValues(textBoxLimitLower,
                                   textBoxLimitUpper,
                                   textBoxLimitEffort,
                                   textBoxLimitVelocity);
@@ -362,6 +371,9 @@ namespace SW2URDF.UI
                 UpdateNodeText(node, true);
             }
             treeViewJointTree.ExpandAll();
+            if (treeViewJointTree.Nodes.Count > 0 && treeViewJointTree.SelectedNode == null)
+                treeViewJointTree.SelectedNode = treeViewJointTree.Nodes[0];
+            RefreshReview();
         }
 
         public void FillLinkTree()

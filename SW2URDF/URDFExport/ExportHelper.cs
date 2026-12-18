@@ -150,10 +150,24 @@ namespace SW2URDF.URDFExport
             iSwApp.GetUserProgressBar(out progressBar);
             progressBar.Start(0, progressBarBound, "Creating package directories");
 
-            //Creating package directories
-            logger.Info("Creating package directories with name " + PackageName + " and save path " + SavePath);
-            URDFPackage package = new URDFPackage(PackageName, SavePath);
-            package.CreateDirectories();
+            try
+            {
+                PackageOutput.CheckNames(URDFRobot.BaseLink, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+                using (var output = new PackageOutput(SavePath,PackageName))
+                {
+                    var package = new URDFPackage(PackageName,output.Staging);
+                    WritePackage(package,exportSTL,meshFormat);
+                    PackageOutput.Validate(Path.Combine(package.WindowsRobotsDirectory, PackageName + ".urdf"),
+                        package.WindowsPackageDirectory, exportSTL);
+                    output.Publish();
+                }
+            }
+            finally { progressBar.End(); }
+        }
+
+        private void WritePackage(URDFPackage package, bool exportSTL, MeshExportFormat meshFormat)
+        {
+            package.CreateDirectories(false);
             URDFRobot.Name = PackageName;
             string windowsURDFFileName = package.WindowsRobotsDirectory + URDFRobot.Name + ".urdf";
             string windowsCSVFileName = package.WindowsRobotsDirectory + URDFRobot.Name + ".csv";
@@ -184,60 +198,45 @@ namespace SW2URDF.URDFExport
 
             gazebo.WriteFile(package.WindowsLaunchDirectory);
 
-            //Customizing STL preferences to how I want them
-            logger.Info("Saving existing STL preferences");
-            SaveUserPreferences();
-
-            logger.Info("Modifying STL preferences");
-            SetSTLExportPreferences();
-
-            //Saving part as STL mesh
-            AssemblyDoc assyDoc = (AssemblyDoc)ActiveSWModel;
-            List<string> hiddenComponents = CommonSwOperations.FindHiddenComponents(assyDoc.GetComponents(false));
-            logger.Info("Found " + hiddenComponents.Count + " hidden components " + String.Join(", ", hiddenComponents));
-            logger.Info("Hiding all components");
-            ActiveSWModel.Extension.SelectAll();
-            ActiveSWModel.HideComponent2();
-
-            bool success = false;
-            try
+            int count = 0;
+            if (exportSTL)
             {
-                logger.Info("Beginning individual files export");
-                ExportFiles(URDFRobot.BaseLink, package, 0, exportSTL, meshFormat);
-                success = true;
+                AssemblyDoc assembly = (AssemblyDoc)ActiveSWModel;
+                var hidden = CommonSwOperations.FindHiddenComponents(assembly.GetComponents(false));
+                int pref = (int)swUserPreferenceStringValue_e.swFileSaveAsCoordinateSystem;
+                int option = (int)swUserPreferenceOption_e.swDetailingNoOptionSpecified;
+                string frame = ActiveSWModel.Extension.GetUserPreferenceString(pref,option);
+                SaveUserPreferences();
+                try
+                {
+                    SetSTLExportPreferences();
+                    try
+                    {
+                        ActiveSWModel.Extension.SelectAll();
+                        ActiveSWModel.HideComponent2();
+                        ExportFiles(URDFRobot.BaseLink,package,ref count,true,meshFormat);
+                    }
+                    finally
+                    {
+                        CommonSwOperations.ShowAllComponents(ActiveSWModel,hidden);
+                        ActiveSWModel.ClearSelection2(true);
+                    }
+                }
+                finally
+                {
+                    try { ActiveSWModel.Extension.SetUserPreferenceString(pref,option,frame ?? ""); }
+                    finally { ResetUserPreferences(); }
+                }
             }
-            catch (Exception e)
-            {
-                logger.Error("An exception was thrown attempting to export the URDF", e);
-            }
-            finally
-            {
-                logger.Info("Showing all components except previously hidden components");
-                CommonSwOperations.ShowAllComponents(ActiveSWModel, hiddenComponents);
-
-                logger.Info("Resetting STL preferences");
-                ResetUserPreferences();
-            }
-
-            if (!success)
-            {
-                MessageBox.Show("Exporting the URDF failed unexpectedly. Email your maintainer " +
-                    "with the log file found at " + Logger.GetFileName());
-                return;
-            }
+            else ExportFiles(URDFRobot.BaseLink,package,ref count,false,meshFormat);
 
             logger.Info("Writing URDF file to " + windowsURDFFileName);
-            URDFWriter uWriter = new URDFWriter(windowsURDFFileName);
-            URDFRobot.WriteURDF(uWriter.writer);
+            using (var writer = new URDFWriter(windowsURDFFileName).writer) URDFRobot.WriteURDF(writer);
 
             ImportExport.WriteRobotToCSV(URDFRobot, windowsCSVFileName);
 
             logger.Info("Copying log file");
             CopyLogFile(package);
-
-            logger.Info("Resetting STL preferences");
-            ResetUserPreferences();
-            progressBar.End();
         }
 
         public List<string> GetJointNames()
@@ -264,22 +263,20 @@ namespace SW2URDF.URDFExport
         }
 
         //Recursive method for exporting each link (and writing it to the URDF)
-        private void ExportFiles(Link link, URDFPackage package, int count, bool exportSTL = true, MeshExportFormat meshFormat = MeshExportFormat.STL)
+        private void ExportFiles(Link link, URDFPackage package, ref int count, bool exportSTL = true, MeshExportFormat meshFormat = MeshExportFormat.STL)
         {
-            progressBar.UpdateProgress(count);
-            progressBar.UpdateTitle("Exporting mesh: " + link.Name);
+
             logger.Info("Exporting link: " + link.Name);
             // Iterate through each child and export its files
             logger.Info("Link " + link.Name + " has " + link.Children.Count + " children");
             foreach (Link child in link.Children)
             {
-                count += 1;
-                if (!child.isFixedFrame)
-                {
-                    ExportFiles(child, package, count, exportSTL, meshFormat);
-                }
+                ExportFiles(child, package, ref count, exportSTL, meshFormat);
             }
 
+            progressBar.UpdateProgress(++count);
+            if (link.isFixedFrame) return;
+            progressBar.UpdateTitle((exportSTL ? "Exporting mesh: " : "Preparing link: ") + link.Name);
             // Copy the texture file (if it was specified) to the textures directory
             if (!link.isFixedFrame && !String.IsNullOrWhiteSpace(link.Visual.Material.Texture.wFilename))
             {
@@ -339,8 +336,6 @@ namespace SW2URDF.URDFExport
 
         private void Save3dxml(Link link, string windowsMeshFilename)
         {
-            int errors = 0;
-            int warnings = 0;
 
             string coordsysName = link.Joint.CoordinateSystemName;
 
@@ -414,21 +409,27 @@ namespace SW2URDF.URDFExport
             }
             // === 3dxml Localize Link === //
 
-            ActiveDoc.Extension.SaveAs(windowsMeshFilename,
-                (int)swSaveAsVersion_e.swSaveAsCurrentVersion, saveOptions, null, ref errors, ref warnings);
+            SaveMeshFile(link, ActiveDoc, windowsMeshFilename, saveOptions);
+        }
 
-            if (errors + warnings != 0)
+        private void SaveMeshFile(Link link, ModelDoc2 doc, string path, int options)
+        {
+            try
             {
-                logger.Warn("Exporting 3dxml for link " + link.Name + " failed with error " + errors +
-                    " or warnings " + warnings);
+                int errors = 0, warnings = 0;
+                bool saved = doc.Extension.SaveAs(path, (int)swSaveAsVersion_e.swSaveAsCurrentVersion,
+                    options, null, ref errors, ref warnings);
+                if (!saved || errors != 0)
+                    throw new IOException("SOLIDWORKS could not export " + link.Name + " (error " + errors +
+                        ", warning " + warnings + "). Check the mesh and coordinate system.");
+                if (warnings != 0) logger.Warn("Mesh warning for " + link.Name + ": " + warnings);
+                PackageOutput.CheckMesh(path);
             }
-            CommonSwOperations.HideComponents(ActiveSWModel, link.SWComponents);
+            finally { CommonSwOperations.HideComponents(ActiveSWModel, link.SWComponents); }
         }
 
         private bool SaveSTL(Link link, string windowsMeshFilename)
         {
-            int errors = 0;
-            int warnings = 0;
 
             string coordsysName = link.Joint.CoordinateSystemName;
 
@@ -446,14 +447,7 @@ namespace SW2URDF.URDFExport
             SetLinkSpecificSTLPreferences(names["geo"], link.STLQualityFine, ActiveDoc);
 
             logger.Info("Saving STL to " + windowsMeshFilename);
-            ActiveDoc.Extension.SaveAs(windowsMeshFilename,
-                (int)swSaveAsVersion_e.swSaveAsCurrentVersion, saveOptions, null, ref errors, ref warnings);
-            if (errors + warnings != 0)
-            {
-                logger.Warn("Exporting STL for link " + link.Name + " failed with error " + errors + 
-                    " or warnings " + warnings);
-            }
-            CommonSwOperations.HideComponents(ActiveSWModel, link.SWComponents);
+            SaveMeshFile(link, ActiveDoc, windowsMeshFilename, saveOptions);
 
             bool success = CorrectSTLMesh(windowsMeshFilename);
             if (!success)

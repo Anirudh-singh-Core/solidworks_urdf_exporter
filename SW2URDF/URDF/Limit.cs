@@ -56,6 +56,12 @@ namespace SW2URDF.URDF
             Attributes.Add(VelocityAttribute);
         }
 
+        internal string[] ReviewValues()
+        {
+            return new[] { LowerAttribute.GetTextFromDoubleValue("R"), UpperAttribute.GetTextFromDoubleValue("R"),
+                EffortAttribute.GetTextFromDoubleValue("R"), VelocityAttribute.GetTextFromDoubleValue("R") };
+        }
+
         public void FillBoxes(TextBox boxLower, TextBox boxUpper,
             TextBox boxEffort, TextBox boxVelocity, string format)
         {
@@ -68,19 +74,19 @@ namespace SW2URDF.URDF
         public void SetValues(TextBox boxLower, TextBox boxUpper,
             TextBox boxEffort, TextBox boxVelocity)
         {
-            if (string.IsNullOrWhiteSpace(boxLower.Text) &&
-                string.IsNullOrWhiteSpace(boxUpper.Text) &&
-                string.IsNullOrWhiteSpace(boxEffort.Text) &&
-                string.IsNullOrWhiteSpace(boxVelocity.Text) &&
-                !IsRequired())
-            {
-                // If all text boxes are empty and this element isn't required, then leave blank
-                return;
-            }
-            LowerAttribute.SetDoubleValueFromString(boxLower.Text);
-            UpperAttribute.SetDoubleValueFromString(boxUpper.Text);
-            EffortAttribute.SetDoubleValueFromString(boxEffort.Text);
-            VelocityAttribute.SetDoubleValueFromString(boxVelocity.Text);
+            SetNumber(LowerAttribute, boxLower.Text);
+            SetNumber(UpperAttribute, boxUpper.Text);
+            SetNumber(EffortAttribute, boxEffort.Text);
+            SetNumber(VelocityAttribute, boxVelocity.Text);
+        }
+
+        private static void SetNumber(URDFAttribute attribute, string text)
+        {
+            // Blank limits must remain missing instead of silently becoming zero.
+            if (double.TryParse(text, System.Globalization.NumberStyles.Float,
+                URDFAttribute.URDFNumberFormat, out double value) &&
+                !double.IsInfinity(value) && !double.IsNaN(value)) attribute.Value = value;
+            else attribute.Value = null;
         }
 
         public override void SetRequired(bool required)

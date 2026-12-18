@@ -1,4 +1,4 @@
-﻿using SolidWorks.Interop.sldworks;
+using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SW2URDF.Legacy;
 using SW2URDF.URDF;
@@ -105,8 +105,7 @@ namespace SW2URDF.URDFExport
             string newData = SerializeToString(BaseNode);
             if (BaseNode != null && string.IsNullOrEmpty(newData))
             {
-                MessageBox.Show("Serializing this link failed. Please email your maintainer with your SW assembly.");
-                return;
+                throw new SerializationException("Could not save link configuration.");
             }
             if (oldData != newData)
             {
@@ -380,6 +379,8 @@ namespace SW2URDF.URDFExport
 
             Parameter param = saveExporterAttribute.GetParameter("data");
             param.SetStringValue2(data, ConfigurationOptions, "");
+            if (param.GetStringValue() != data)
+                throw new IOException("The saved URDF data did not match the configuration. The local draft was kept.");
             param = saveExporterAttribute.GetParameter("name");
             param.SetStringValue2("config1", ConfigurationOptions, "");
             param = saveExporterAttribute.GetParameter("date");

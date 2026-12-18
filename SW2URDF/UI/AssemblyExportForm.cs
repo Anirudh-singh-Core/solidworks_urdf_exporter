@@ -1,4 +1,4 @@
-﻿/*
+/*
 Copyright (c) 2015 Stephen Brawner
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -50,13 +50,22 @@ namespace SW2URDF.UI
         private readonly Control[] linkBoxes;
         private readonly LinkNode BaseNode;
 
-        public AssemblyExportForm(SldWorks SwApp, LinkNode node, ExportHelper exporter)
+        internal AssemblyExportForm()
+        {
+            InitializeComponent();
+            SetupReview();
+        }
+
+        public AssemblyExportForm(SldWorks SwApp, LinkNode node, ExportHelper exporter) : this()
         {
             Application.ThreadException +=
                 new ThreadExceptionEventHandler(ExceptionHandler);
             AppDomain.CurrentDomain.UnhandledException +=
                 new UnhandledExceptionEventHandler(UnhandledException);
-            InitializeComponent();
+            Disposed += (sender, args) => {
+                Application.ThreadException -= ExceptionHandler;
+                AppDomain.CurrentDomain.UnhandledException -= UnhandledException;
+            };
             swApp = SwApp;
             BaseNode = node;
             ActiveSWModel = swApp.ActiveDoc;
@@ -151,7 +160,7 @@ namespace SW2URDF.UI
             {
                 SaveJointDataFromPropertyBoxes(previouslySelectedNode.Link.Joint);
             }
-            previouslySelectedNode = null; // Need to clear this for the link properties page
+            if (!ReviewBeforeNext()) return;
 
             string errors = CheckJointsForErrors();
             if (!string.IsNullOrWhiteSpace(errors))
@@ -162,12 +171,13 @@ namespace SW2URDF.UI
                 return;
             }
 
-            while (treeViewJointTree.Nodes.Count > 0)
+            foreach (LinkNode n in AllJoints(treeViewJointTree.Nodes))
             {
-                LinkNode node = (LinkNode)treeViewJointTree.Nodes[0];
-                treeViewJointTree.Nodes.Remove(node);
-                BaseNode.Nodes.Add(node);
+                Joint j = n.Link.Joint;
+                if (JointReview.UsesAxis(j.Type)) j.Axis.SetXYZ(MathOps.PNorm(j.Axis.GetXYZ(), 2));
             }
+            edits.Clear();
+            MoveJointsBack();
             ChangeAllNodeFont(BaseNode, new Font(treeViewJointTree.Font, FontStyle.Regular));
 
             FillLinkTree();
@@ -199,18 +209,29 @@ namespace SW2URDF.UI
             return builder;
         }
 
+        private void MoveJointsBack()
+        {
+            previouslySelectedNode = null;
+            treeViewJointTree.AfterSelect -= TreeViewJointtreeAfterSelect;
+            try
+            {
+                while (treeViewJointTree.Nodes.Count > 0)
+                {
+                    var node = (LinkNode)treeViewJointTree.Nodes[0];
+                    node.Remove();
+                    BaseNode.Nodes.Add(node);
+                }
+            }
+            finally { treeViewJointTree.AfterSelect += TreeViewJointtreeAfterSelect; }
+        }
+
         private void Button_Joint_Cancel_Click(object sender, EventArgs e)
         {
             if (previouslySelectedNode != null)
             {
                 SaveJointDataFromPropertyBoxes(previouslySelectedNode.Link.Joint);
             }
-            while (treeViewJointTree.Nodes.Count > 0)
-            {
-                LinkNode node = (LinkNode)treeViewJointTree.Nodes[0];
-                treeViewJointTree.Nodes.Remove(node);
-                BaseNode.Nodes.Add(node);
-            }
+            MoveJointsBack();
             SaveConfigTree(ActiveSWModel, BaseNode, true);
             Close();
         }
@@ -234,8 +255,8 @@ namespace SW2URDF.UI
             }
             previouslySelectedNode = null;
             ChangeAllNodeFont(BaseNode, new Font(treeViewJointTree.Font, FontStyle.Regular));
-            FillJointTree();
             panelLinkProperties.Visible = false;
+            FillJointTree();
         }
 
         private void ButtonLinksFinishClick(object sender, EventArgs e)
@@ -251,9 +272,7 @@ namespace SW2URDF.UI
         private void FinishExport(bool exportSTL)
         {
             logger.Info("Completing URDF export");
-            SaveConfigTree(ActiveSWModel, BaseNode, false);
-
-            // Saving selected node
+            // Capture edits before persisting the model configuration.
             LinkNode node = (LinkNode)treeViewLinkProperties.SelectedNode;
             if (node != null)
             {
@@ -299,9 +318,8 @@ namespace SW2URDF.UI
                 FileName = Exporter.PackageName
             };
 
-            bool saveResult = DialogResult.OK == saveFileDialog1.ShowDialog();
-            saveFileDialog1.Dispose();
-            if (saveResult)
+            using (saveFileDialog1)
+            if (DialogResult.OK == saveFileDialog1.ShowDialog(this))
             {
                 Exporter.SavePath = Path.GetDirectoryName(saveFileDialog1.FileName);
                 Exporter.PackageName = Path.GetFileName(saveFileDialog1.FileName);
@@ -321,9 +339,28 @@ namespace SW2URDF.UI
                 {
                     meshFormat = MeshExportFormat.STL;
                 }
-                Exporter.ExportRobot(exportSTL, meshFormat);
-
-                Close();
+                try
+                {
+                    if (!ReferenceEquals(ActiveSWModel, (ModelDoc2)swApp.ActiveDoc))
+                        throw new InvalidOperationException("Return to the assembly you opened the exporter from.");
+                    string destination = Path.Combine(Exporter.SavePath, Exporter.PackageName);
+                    if (Directory.Exists(destination) && MessageBox.Show(this,
+                        "Update the existing package? Replaced files will be backed up beside it.\n" + destination,
+                        "Update package", MessageBoxButtons.YesNo, MessageBoxIcon.Question,
+                        MessageBoxDefaultButton.Button2) != DialogResult.Yes) return;
+                    SaveConfigTree(ActiveSWModel, BaseNode, false);
+                    Exporter.ExportRobot(exportSTL, meshFormat);
+                    MessageBox.Show(this, "Export complete\n" + destination +
+                        (exportSTL ? "" : "\nMeshes were not generated. Check existing references before use."),
+                        "SW2URDF R3", MessageBoxButtons.OK, MessageBoxIcon.Information);
+                    Close();
+                }
+                catch (Exception ex)
+                {
+                    logger.Error("Export did not complete", ex);
+                    MessageBox.Show(this, ex.Message + "\n\nReview the export log at " + Logger.GetFileName(),
+                        "Export stopped", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                }
             }
         }
 
@@ -385,7 +422,8 @@ namespace SW2URDF.UI
             // In most cases, if we can't parse what they are trying to type, then it's not
             // valid input.
             TextBox textBox = (TextBox)sender;
-            string potentialText = textBox.Text + e.KeyChar;
+            string potentialText = textBox.Text.Remove(textBox.SelectionStart,textBox.SelectionLength)
+                .Insert(textBox.SelectionStart,e.KeyChar.ToString());
             bool parseSuccess =
                 double.TryParse(potentialText,
                     URDFAttribute.URDFNumberStyle,
@@ -396,6 +434,7 @@ namespace SW2URDF.UI
             e.Handled = (!parseSuccess &&
                          !char.IsControl(e.KeyChar) &&
                          !char.IsDigit(e.KeyChar) &&
+                         "eE.+-".IndexOf(e.KeyChar) < 0 &&
                          potentialText != "-" &&
                          potentialText != "+");
         }
@@ -443,23 +482,37 @@ namespace SW2URDF.UI
             }
             node.NodeFont = fontBold;
             node.Text = node.Text;
-            FillJointPropertyBoxes(node.Link.Joint);
-            previouslySelectedNode = node;
+            filling = true;
+            try
+            {
+                previouslySelectedNode = node;
+                FillJointPropertyBoxes(node.Link.Joint);
+                if (edits.TryGetValue(node.Link.Joint, out string[] fields))
+                    for (int i = 0; i < motion.Length; ++i) motion[i].Text = fields[i];
+            }
+            finally { filling = false; AutoUpdatingForm = false; }
+            RefreshReview();
         }
 
         private void ComboBoxAxisSelectedIndexChanged(object sender, EventArgs e)
         {
-            if (!AutoUpdatingForm)
+            if (!AutoUpdatingForm && !filling) ReadSelectedAxis();
+        }
+
+        private void ReadSelectedAxis()
+        {
+            if (string.IsNullOrWhiteSpace(comboBoxOrigin.Text) || string.IsNullOrWhiteSpace(comboBoxAxis.Text)) return;
+            try
             {
-                if (!(String.IsNullOrWhiteSpace(comboBoxOrigin.Text) ||
-                    String.IsNullOrWhiteSpace(comboBoxAxis.Text)))
-                {
-                    double[] Axis = Exporter.EstimateAxis(comboBoxAxis.Text);
-                    Axis = Exporter.LocalizeAxis(Axis, comboBoxOrigin.Text);
-                    textBoxAxisX.Text = Axis[0].ToString("G5");
-                    textBoxAxisY.Text = Axis[1].ToString("G5");
-                    textBoxAxisZ.Text = Axis[2].ToString("G5");
-                }
+                var vector = Exporter.LocalizeAxis(Exporter.EstimateAxis(comboBoxAxis.Text), comboBoxOrigin.Text);
+                if (!JointReview.Direction(vector)) throw new InvalidDataException("The axis has no direction.");
+                for (int i=0; i<3; i++) motion[i].Text = vector[i].ToString("G10", URDFAttribute.URDFNumberFormat);
+            }
+            catch (Exception ex)
+            {
+                logger.Warn("Cannot read selected axis", ex);
+                for (int i=0; i<3; i++) motion[i].Clear();
+                MessageBox.Show("Unable to read this reference axis. Choose another axis or enter X, Y and Z.");
             }
         }
 

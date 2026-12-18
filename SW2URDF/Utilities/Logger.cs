@@ -1,4 +1,4 @@
-﻿using log4net;
+using log4net;
 using log4net.Appender;
 using log4net.Core;
 using log4net.Layout;
@@ -58,10 +58,7 @@ namespace SW2URDF.Utilities
             roller.ActivateOptions();
             hierarchy.Root.AddAppender(roller);
 
-            MemoryAppender memory = new MemoryAppender();
-            memory.ActivateOptions();
-            hierarchy.Root.AddAppender(memory);
-
+            // Avoid retaining every event and its exception graph inside SLDWORKS.
             hierarchy.Root.Level = Level.Info;
             hierarchy.Configured = true;
             Initialized = true;

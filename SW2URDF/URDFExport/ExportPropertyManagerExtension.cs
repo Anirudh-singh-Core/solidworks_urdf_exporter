@@ -54,39 +54,22 @@ namespace SW2URDF.URDFExport
             }
         }
 
-        // Populates the combo box with feature names
-        private void FillComboBox(PropertyManagerPageCombobox box, List<string> featureNames)
+        // Search the managed list instead of scanning unknown COM indices until
+        // an empty string appears. The old short index could wrap on a missing item.
+        private static short OptionIndex(IList<string> options, string item)
         {
-            box.Clear();
-            box.AddItems("Automatically Generate");
-            foreach (string name in featureNames)
-            {
-                box.AddItems(name);
-            }
+            int index = options.IndexOf(item);
+            return checked((short)Math.Max(0, index));
         }
 
-        // Finds the specified item in a combobox and sets the box to it. I'm not sure why I
-        // couldn't do this with a foreach loop or even a for loop, but there is no way to get
-        // the current number of items in the menu
-        private void SelectComboBox(PropertyManagerPageCombobox box, string item)
+        private static void FillComboBox(PropertyManagerPageCombobox box, List<string> featureNames,
+            string selected, bool allowNone = false)
         {
-            short i = 0;
-            string itemtext = "nothing";
-            box.CurrentSelection = 0;
-
-            // Cycles through the menu items until it finds what its looking for, it finds
-            // blank strings, or itemtext is null
-            while (!string.IsNullOrWhiteSpace(itemtext) && itemtext != item)
-            {
-                // Gets the item text at index in a pull-down menu. No way to now how many
-                // items are in the combobox
-                itemtext = box.get_ItemText(i);
-                if (itemtext == item)
-                {
-                    box.CurrentSelection = i;
-                }
-                i++;
-            }
+            featureNames.Insert(0, "Automatically Generate");
+            if (allowNone) featureNames.Add("None");
+            box.Clear();
+            box.AddItems(featureNames.ToArray());
+            box.CurrentSelection = OptionIndex(featureNames, selected);
         }
 
         // Adds an asterix to the node text if it is incomplete (not currently used)
@@ -136,27 +119,32 @@ namespace SW2URDF.URDFExport
         // method saves the previously active node and fills in the property mananger with the new one
         public void SwitchActiveNodes(LinkNode node)
         {
-            SaveActiveNode();
-
-            Font fontRegular = new Font(Tree.Font, FontStyle.Regular);
-            Font fontBold = new Font(Tree.Font, FontStyle.Bold);
-            if (previouslySelectedNode != null)
-            {
-                previouslySelectedNode.NodeFont = fontRegular;
-            }
-            FillPropertyManager(node);
-
-            //If this flag is set to true, it prevents this method from getting called again when
-            // changing the selected node
+            if (automaticallySwitched || node == null) return;
             automaticallySwitched = true;
-
-            //Change the selected node to the argument node. This highlights the newly activated node
-            Tree.SelectedNode = node;
-
-            node.NodeFont = fontBold;
-            node.Text = node.Text;
-            previouslySelectedNode = node;
-            CheckNodeComplete(node);
+            try
+            {
+                if (!restoreFailed) SaveActiveNode();
+                restoreFailed = true;
+                activeLinkName = node.Text;
+                SessionTrace.Note("Restoring link", activeLinkName);
+                FillPropertyManager(node);
+                Tree.SelectedNode = node;
+                previouslySelectedNode = node;
+                CheckNodeComplete(node);
+                restoreFailed = false;
+                SessionTrace.Note("Link active", node.Text, node.Link.SWComponents.Count);
+            }
+            catch
+            {
+                if (!restoreFailed && previouslySelectedNode != null)
+                    Tree.SelectedNode = previouslySelectedNode;
+                throw;
+            }
+            finally
+            {
+                automaticallySwitched = false;
+                if (!restoreFailed) QueueDraft();
+            }
         }
 
         // This method runs through first the child nodes of the selected node to see if there are
@@ -311,8 +299,12 @@ namespace SW2URDF.URDFExport
         }
 
         // When the selected node is changed, the previously active node needs to be saved
+        private bool restoreFailed;
+
         public void SaveActiveNode()
         {
+            if (restoreFailed)
+                throw new InvalidOperationException("The link did not load fully. Switch links to retry before saving.");
             if (previouslySelectedNode != null)
             {
                 previouslySelectedNode.Link.Name = PMTextBoxLinkName.Text;
@@ -328,8 +320,11 @@ namespace SW2URDF.URDFExport
                     previouslySelectedNode.Link.Joint.CoordinateSystemName =
                         PMComboBoxGlobalCoordsys.get_ItemText(-1);
                 }
+                SessionTrace.Note("Reading components", previouslySelectedNode.Text);
                 CommonSwOperations.GetSelectedComponents(
                     ActiveSWModel, previouslySelectedNode.Link.SWComponents, PMSelection.Mark);
+                SessionTrace.Note("Selection captured", previouslySelectedNode.Text,
+                    previouslySelectedNode.Link.SWComponents.Count);
             }
         }
 
@@ -371,39 +366,36 @@ namespace SW2URDF.URDFExport
             PMNumberBoxChildCount.Value = node.Nodes.Count;
 
             //Selecting the associated link components
-            CommonSwOperations.SelectComponents(ActiveSWModel, node.Link.SWComponents, true, PMSelection.Mark);
+            CommonSwOperations.SelectComponents(ActiveSWModel, node.Link.SWComponents, true, PMSelection.Mark, requireAll: true);
 
             //Setting joint properties
             if (!node.IsBaseNode && node.Parent != null)
             {
                 //Combobox needs to be blanked before de-activating
-                SelectComboBox(PMComboBoxGlobalCoordsys, "");
+                PMComboBoxGlobalCoordsys.CurrentSelection = 0;
 
                 //Labels need to be activated before changing them
                 EnableControls(!node.IsBaseNode);
                 PMTextBoxJointName.Text = node.Link.Joint.Name;
                 PMLabelParentLink.Caption = node.Parent.Name;
 
-                FillComboBox(PMComboBoxCoordSys, Exporter.GetRefCoordinateSystems());
-                FillComboBox(PMComboBoxAxes, Exporter.GetRefAxes());
-
-                PMComboBoxAxes.AddItems("None");
-                SelectComboBox(PMComboBoxCoordSys, node.Link.Joint.CoordinateSystemName);
-                SelectComboBox(PMComboBoxAxes, node.Link.Joint.AxisName);
-                SelectComboBox(PMComboBoxJointType, node.Link.Joint.Type);
+                FillComboBox(PMComboBoxCoordSys, Exporter.GetRefCoordinateSystems(),
+                    node.Link.Joint.CoordinateSystemName);
+                FillComboBox(PMComboBoxAxes, Exporter.GetRefAxes(), node.Link.Joint.AxisName, true);
+                PMComboBoxJointType.CurrentSelection = OptionIndex(JointTypes, node.Link.Joint.Type);
             }
             else
             {
                 //Labels and text box have be blanked before de-activating them
                 PMLabelParentLink.Caption = " ";
-                SelectComboBox(PMComboBoxCoordSys, "");
-                SelectComboBox(PMComboBoxAxes, "");
-                SelectComboBox(PMComboBoxJointType, "");
+                PMComboBoxCoordSys.CurrentSelection = 0;
+                PMComboBoxAxes.CurrentSelection = 0;
+                PMComboBoxJointType.CurrentSelection = 0;
 
                 //Activate controls before changing them
                 EnableControls(!node.IsBaseNode);
-                FillComboBox(PMComboBoxGlobalCoordsys, Exporter.GetRefCoordinateSystems());
-                SelectComboBox(PMComboBoxGlobalCoordsys, node.Link.Joint.CoordinateSystemName);
+                FillComboBox(PMComboBoxGlobalCoordsys, Exporter.GetRefCoordinateSystems(),
+                    node.Link.Joint.CoordinateSystemName);
             }
         }
 
@@ -450,6 +442,8 @@ namespace SW2URDF.URDFExport
         //Populates the TreeView with the organized links from the robot
         public void FillTreeViewFromRobot(Robot robot)
         {
+            previouslySelectedNode = null;
+            previouslySelectedNode = null;
             Tree.Nodes.Clear();
             LinkNode baseNode = new LinkNode();
             Link baseLink = robot.BaseLink;
@@ -500,6 +494,7 @@ namespace SW2URDF.URDFExport
                 return false;
             }
 
+            baseNode = OfferRecovery(baseNode);
             SetConfigTree(baseNode);
 
             IPropertyManagerPageControl loadConfigurationControl = (IPropertyManagerPageControl)PMButtonLoad;
@@ -536,6 +531,7 @@ namespace SW2URDF.URDFExport
 
             AddDocMenu(baseNode);
 
+            previouslySelectedNode = null;
             Tree.Nodes.Clear();
             Tree.Nodes.Add(baseNode);
             Tree.ExpandAll();

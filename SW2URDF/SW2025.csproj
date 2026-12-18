@@ -1,0 +1,42 @@
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <AssemblyName>SW2URDF</AssemblyName>
+    <RootNamespace>SW2URDF</RootNamespace>
+    <OutputType>Library</OutputType>
+    <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
+    <PlatformTarget>x64</PlatformTarget>
+    <OutputPath>..\build\</OutputPath>
+    <DefineConstants>SW2025</DefineConstants>
+    <Optimize>true</Optimize>
+    <DebugType>pdbonly</DebugType>
+    <RegisterForComInterop>false</RegisterForComInterop>
+    <SWDir Condition="'$(SWDir)'==''">$(ProgramW6432)\SOLIDWORKS Corp\SOLIDWORKS</SWDir>
+    <ReferencePath>$(SWDir)\URDFExporter;$(SWDir);$(Windir)\Microsoft.NET\Framework64\v4.0.30319\WPF</ReferencePath>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System;System.Core;System.Xml;System.Xml.Linq;System.Data;System.Drawing;System.Windows.Forms;System.Xaml;System.Runtime.Serialization;System.IO.Compression;System.Numerics;System.Configuration;System.Web;Microsoft.CSharp;Microsoft.VisualBasic;PresentationCore;PresentationFramework;WindowsBase" />
+    <Reference Include="CsvHelper;MathNet.Numerics;solidworkstools;log4net" />
+    <Reference Include="SolidWorks.Interop.sldworks;SolidWorks.Interop.swconst;SolidWorks.Interop.swpublished">
+      <EmbedInteropTypes>true</EmbedInteropTypes>
+      <Private>false</Private>
+    </Reference>
+    <Compile Include="AssemblyInfo.cs;GlobalSuppressions.cs;Legacy\SerialNode.cs;Properties\Resources.Designer.cs;ROS\*.cs;SW\*.cs;UI\*.cs;URDF\*.cs;URDFExport\**\*.cs;Utilities\*.cs;Versioning\*.cs" Exclude="**\ConfigVersion.cs" />
+    <Page Include="UI\TreeMergeWPF.xaml;UI\UIResources.xaml" />
+    <EmbeddedResource Include="Properties\Resources.resx;UI\Resources\Images\*.bmp"/>
+    <EmbeddedResource Include="UI\AssemblyExportForm.resx"><DependentUpon>AssemblyExportForm.cs</DependentUpon></EmbeddedResource>
+    <EmbeddedResource Include="UI\PartExportForm.resx"><DependentUpon>PartExportForm.cs</DependentUpon></EmbeddedResource>
+    <Content Include="images\*.png;SW2URDF.png"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content>
+  </ItemGroup>
+  <Import Project="$(MSBuildBinPath)\Microsoft.CSharp.targets" />
+  <!-- WPF temporary projects discard EmbedInteropTypes on assembly references. -->
+  <Target Name="EmbedSolidWorks" BeforeTargets="CoreCompile">
+    <ItemGroup>
+      <ReferencePath Condition="$([System.String]::Copy('%(ReferencePath.Filename)').StartsWith('SolidWorks.Interop.'))">
+        <EmbedInteropTypes>true</EmbedInteropTypes>
+      </ReferencePath>
+      <ReferencePathWithRefAssemblies Condition="$([System.String]::Copy('%(ReferencePathWithRefAssemblies.Filename)').StartsWith('SolidWorks.Interop.'))">
+        <EmbedInteropTypes>true</EmbedInteropTypes>
+      </ReferencePathWithRefAssemblies>
+    </ItemGroup>
+  </Target>
+</Project>

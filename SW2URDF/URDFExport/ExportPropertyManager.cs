@@ -88,6 +88,13 @@ namespace SW2URDF.URDFExport
         { get; set; }
 
         private bool automaticallySwitched = false;
+        private string activeLinkName;
+        private bool exporting;
+        private bool pageClosed;
+        internal Action Finished;
+        private int closeReason = -1;
+        private LinkNode pendingRoot;
+        private bool closeQueued;
 
         //Each object in the page needs a unique ID
 
@@ -110,12 +117,44 @@ namespace SW2URDF.URDFExport
         private const int ComputeJointKinematicsID = 29;
         private const int ComputeJointLimitsID = 30;
         private const int LoadedCSVFilenameID = 31;
+        private const int TextBoxJointNameID = 32;
+        private const int ComboBoxAxesID = 33;
+        private const int LabelJointTypeID = 34;
+        private const int ComboBoxJointTypeID = 35;
+        private static readonly string[] JointTypes = {
+            "Automatically Detect", "continuous", "revolute", "prismatic", "fixed" };
 
         #endregion class variables
 
         public void Show()
         {
-            PMPage.Show2(0);
+            int status = PMPage.Show2(0);
+            if (status != 0) throw new InvalidOperationException("Cannot show exporter (status " + status + ").");
+            if (pageClosed) return;
+            if (previouslySelectedNode != null && previouslySelectedNode.Link.SWComponents.Count > 0 &&
+                PMSelection.ItemCount != previouslySelectedNode.Link.SWComponents.Count)
+            {
+                // The pre-show selection can be cleared when SOLIDWORKS activates the page.
+                automaticallySwitched = true;
+                try
+                {
+                    var items = previouslySelectedNode.Link.SWComponents;
+                    SessionTrace.Note("Reapplying link after activation", activeLinkName);
+                    CommonSwOperations.SelectComponents(ActiveSWModel, items, true, PMSelection.Mark, requireAll: true);
+                    if (PMSelection.ItemCount != items.Count)
+                        throw new InvalidOperationException("The selection box did not restore all components.");
+                    restoreFailed = false;
+                }
+                catch (Exception ex)
+                {
+                    restoreFailed = true;
+                    SessionTrace.Fail("Restoring link", ex);
+                    MessageBox.Show("Restore was incomplete. Switch links to retry or reopen the editor.\n" + ex.Message);
+                }
+                finally { automaticallySwitched = false; }
+            }
+            BeginRecovery();
+            if (!restoreFailed) SessionTrace.Note("Ready for selections", previouslySelectedNode?.Text, PMSelection.ItemCount);
         }
 
         public void Close(bool ok)
@@ -128,6 +167,7 @@ namespace SW2URDF.URDFExport
         {
             swApp = swAppPtr;
             ActiveSWModel = swApp.ActiveDoc;
+            SessionTrace.Note("Scanning assembly features");
             Exporter = new ExportHelper(swApp);
             Exporter.URDFRobot = new Robot();
             Exporter.URDFRobot.Name = ActiveSWModel.GetTitle();
@@ -146,8 +186,10 @@ namespace SW2URDF.URDFExport
             #region Create and instantiate components of PM page
 
             //Set the variables for the page
-            string PageTitle = "URDF Exporter";
-            long options = (int)swPropertyManagerPageOptions_e.swPropertyManagerOptions_OkayButton +
+            string PageTitle = "URDF Exporter R3";
+            // Keep other graphics-area commands from dismissing the link editor.
+            long options = (int)swPropertyManagerPageOptions_e.swPropertyManagerOptions_LockedPage +
+                (int)swPropertyManagerPageOptions_e.swPropertyManagerOptions_OkayButton +
                 (int)swPropertyManagerPageOptions_e.swPropertyManagerOptions_CancelButton +
                 (int)swPropertyManagerPageOptions_e.swPropertyManagerOptions_HandleKeystrokes;
 
@@ -192,7 +234,12 @@ namespace SW2URDF.URDFExport
         {
             //Turns the selection box blue so that selected components are added to the PMPage
             // selection box
-            PMSelection.SetSelectionFocus();
+            try { PMSelection.SetSelectionFocus(); }
+            catch (Exception ex)
+            {
+                SessionTrace.Fail("Focusing selection box", ex);
+                logger.Warn("Cannot focus selection box", ex);
+            }
         }
 
         private void ExportButtonPress()
@@ -207,58 +254,79 @@ namespace SW2URDF.URDFExport
             // Only if everything is A-OK, then do we proceed.
             if (CheckIfNamesAreUnique((LinkNode)Tree.Nodes[0]) && CheckNodesComplete(Tree))
             {
-                //It saves automatically when sending Okay as true;
-                PMPage.Close(true); 
-                AssemblyDoc assy = (AssemblyDoc)ActiveSWModel;
-
-                //This call can be a real sink of processing time if the model is large.
-                //Unfortunately there isn't a way around it I believe.
-                int result = assy.ResolveAllLightWeightComponents(true);
-
-                // If the user confirms to resolve the components and they are successfully
-                // resolved we can continue
-                if (result == (int)swComponentResolveStatus_e.swResolveOk)
+                // Let the button callback return before asking the host to close.
+                if (closeQueued) return;
+                closeQueued = true;
+                Tree.BeginInvoke((Action)(() =>
                 {
-                    List<string> unresolvedComponents = new List<string>();
-                    CheckModelDocsExist((LinkNode)Tree.Nodes[0], unresolvedComponents);
-                    if (unresolvedComponents.Count > 0)
+                    closeQueued = false;
+                    if (pageClosed) return;
+                    try
                     {
-                        string componentNames = string.Join("\r\n", unresolvedComponents);
-                        logger.Error("SolidWorks told us the resolve succeeded, but ModelDocs" +
-                            " could not be obtained for: " + componentNames);
-                        MessageBox.Show("Model Documents could not be obtained for the following" +
-                            " components. Plesae resolve them:\r\n" + componentNames);
-                        return;
+                        exporting = true;
+                        PMPage.Close(true);
                     }
-
-                    // Builds the links and joints from the PMPage configuration
-                    LinkNode BaseNode = (LinkNode)Tree.Nodes[0];
-                    automaticallySwitched = true;
-                    Tree.Nodes.Remove(BaseNode);
-
-                    bool exportSuccess = Exporter.CreateRobotFromTreeView(BaseNode);
-                    if (exportSuccess)
+                    catch (Exception ex)
                     {
-                        AssemblyExportForm exportForm = new AssemblyExportForm(swApp, BaseNode, Exporter);
-                        exportForm.Exporter = Exporter;
-                        exportForm.Show();
+                        exporting = false;
+                        SessionTrace.Fail("Requesting export", ex);
+                        logger.Error("Export close failed", ex);
                     }
-                }
-                else if (result == (int)swComponentResolveStatus_e.swResolveError ||
-                    result == (int)swComponentResolveStatus_e.swResolveNotPerformed)
+                }));
+            }
+        }
+
+        private void ContinueExport(LinkNode BaseNode)
+        {
+            SessionTrace.Note("Resolving lightweight components");
+            AssemblyDoc assy = (AssemblyDoc)ActiveSWModel;
+
+            //This call can be a real sink of processing time if the model is large.
+            //Unfortunately there isn't a way around it I believe.
+            int result = assy.ResolveAllLightWeightComponents(true);
+
+            // If the user confirms to resolve the components and they are successfully
+            // resolved we can continue
+            if (result == (int)swComponentResolveStatus_e.swResolveOk)
+            {
+                List<string> unresolvedComponents = new List<string>();
+                CheckModelDocsExist(BaseNode, unresolvedComponents);
+                if (unresolvedComponents.Count > 0)
                 {
-                    logger.Warn("Resolving components failed. Warning user to do so on their own");
-                    MessageBox.Show("Resolving components failed. In order to export to URDF, " +
-                        " this tool needs all components to be resolved. Try resolving " +
-                        "lightweight components manually before attempting to export again");
+                    string componentNames = string.Join("\r\n", unresolvedComponents);
+                    logger.Error("SolidWorks told us the resolve succeeded, but ModelDocs" +
+                        " could not be obtained for: " + componentNames);
+                    MessageBox.Show("Model Documents could not be obtained for the following" +
+                        " components. Plesae resolve them:\r\n" + componentNames);
+                    return;
                 }
-                else if (result == (int)swComponentResolveStatus_e.swResolveAbortedByUser)
+
+                // Builds the links and joints from the PMPage configuration
+                BaseNode.Remove();
+
+                SessionTrace.Note("Building URDF links");
+                bool exportSuccess = Exporter.CreateRobotFromTreeView(BaseNode);
+                if (exportSuccess)
                 {
-                    logger.Warn("Components were not resolved by user");
-                    MessageBox.Show("In order to export to URDF, this tool needs all " +
-                        "components to be resolved. You can resolve them manually or try " +
-                        "exporting again");
+                    AssemblyExportForm exportForm = new AssemblyExportForm(swApp, BaseNode, Exporter);
+                    exportForm.Exporter = Exporter;
+                    exportForm.Show();
                 }
+            }
+            else if (result == (int)swComponentResolveStatus_e.swResolveError ||
+                result == (int)swComponentResolveStatus_e.swResolveNotPerformed)
+            {
+                logger.Warn("Resolving components failed. Warning user to do so on their own");
+                MessageBox.Show("Resolving components failed. In order to export to URDF, " +
+                    " this tool needs all components to be resolved. Try resolving " +
+                    "lightweight components manually before attempting to export again");
+            }
+            else if (result == (int)swComponentResolveStatus_e.swResolveAbortedByUser)
+            {
+                logger.Warn("Components were not resolved by user");
+                MessageBox.Show("In order to export to URDF, this tool needs all " +
+                    "components to be resolved. You can resolve them manually or try " +
+                    "exporting again");
             }
         }
 
@@ -278,6 +346,7 @@ namespace SW2URDF.URDFExport
                 return;
             }
 
+            previouslySelectedNode = null;
             Tree.Nodes.Clear();
             foreach (System.Windows.Controls.TreeViewItem item in e.MergedTree.Items)
             {
@@ -396,39 +465,44 @@ namespace SW2URDF.URDFExport
         {
             try
             {
+                SessionTrace.Note(Id == ButtonExportID ? "Checking export" : "Loading CSV");
                 OnButtonPress(Id);
             }
             catch (Exception e)
             {
+                SessionTrace.Fail("Button press", e);
                 logger.Error("Exception caught handling button press " + Id, e);
                 MessageBox.Show("There was a problem with the configuration property manager: \n\"" +
                     e.Message + "\"\nEmail your maintainer with the log file found at " + Logger.GetFileName());
             }
         }
 
+        private static string ReasonName(int reason)
+        {
+            if (reason < 0) return "No OnClose callback";
+            return ((swPropertyManagerPageCloseReasons_e)reason).ToString()
+                .Replace("swPropertyManagerPageClose_", "") + " (" + reason + ")";
+        }
+
         void IPropertyManagerPage2Handler9.OnClose(int Reason)
         {
+            closeReason = Reason;
+            SessionTrace.Note("Close requested", ReasonName(Reason));
+            if (Reason != (int)swPropertyManagerPageCloseReasons_e.swPropertyManagerPageClose_Okay) return;
             try
             {
-                if (Reason ==
-                    (int)swPropertyManagerPageCloseReasons_e.swPropertyManagerPageClose_Cancel)
-                {
-                    logger.Info("Configuration canceled");
-                    SaveActiveNode();
-                }
-                else if (Reason ==
-                    (int)swPropertyManagerPageCloseReasons_e.swPropertyManagerPageClose_Okay)
-                {
-                    logger.Info("Configuration saved");
-                    SaveActiveNode();
-                    SaveConfigTree(ActiveSWModel, (LinkNode)Tree.Nodes[0], false);
-                }
+                // Capture UI state only. Defer model writes until AfterClose.
+                if (!exporting) SaveActiveNode();
+                pendingRoot = (LinkNode)Tree.Nodes[0];
             }
-            catch (Exception e)
+            catch (Exception ex)
             {
-                logger.Error("Exception caught on close ", e);
-                MessageBox.Show("There was a problem closing the property manager: \n\"" +
-                    e.Message + "\"\nEmail your maintainer with the log file found at " + Logger.GetFileName());
+                SessionTrace.Fail("Capturing configuration", ex);
+                logger.Error("Could not read link selection", ex);
+                exporting = false;
+                closeReason = -1;
+                MessageBox.Show("Cannot save this selection. Check the link and retry.\n" + ex.Message);
+                throw new COMException("Keep the configuration page open", 1);
             }
         }
 
@@ -443,6 +517,7 @@ namespace SW2URDF.URDFExport
 
         bool IPropertyManagerPage2Handler9.OnKeystroke(int Wparam, int Message, int Lparam, int Id)
         {
+            if (Wparam == (int)Keys.Escape) SessionTrace.Note("Escape key", "Control " + Id);
             if (Wparam == (int)Keys.Enter)
             {
                 return true;
@@ -457,38 +532,52 @@ namespace SW2URDF.URDFExport
 
         void IPropertyManagerPage2Handler9.OnNumberboxChanged(int Id, double Value)
         {
-            if (Id == NumBoxChildCountID)
+            if (Id == NumBoxChildCountID && !automaticallySwitched && !pageClosed &&
+                Tree?.SelectedNode is LinkNode node)
             {
-                LinkNode node = (LinkNode)Tree.SelectedNode;
-                CreateNewNodes(node);
+                try { CreateNewNodes(node); QueueDraft(); }
+                catch (Exception ex)
+                {
+                    SessionTrace.Fail("Updating child links", ex);
+                    logger.Error("Updating child links", ex);
+                }
             }
         }
 
         void IPropertyManagerPage2Handler9.OnSelectionboxFocusChanged(int Id)
         {
-            Debug.Print("The focus has moved to selection box " + Id);
+            SessionTrace.Note("Selection box focused", Id.ToString());
         }
 
         void IPropertyManagerPage2Handler9.OnSelectionboxListChanged(int Id, int Count)
         {
-            // Move focus to next selection box if right-mouse button pressed
-            PMPage.SetCursor((int)swPropertyManagerPageCursors_e.swPropertyManagerPageCursors_Advance);
+            // Never call back into SOLIDWORKS while it is mutating this list.
+            if (Id == SelectionID && !pageClosed)
+            {
+                SessionTrace.Note(automaticallySwitched ? "Restoring components" : "Selection changed",
+                    activeLinkName, Count);
+                QueueDraft(Count);
+            }
         }
 
         bool IPropertyManagerPage2Handler9.OnSubmitSelection(
             int Id, object Selection, int SelType, ref string ItemText)
         {
-            // This method must return true for selections to occur
+            if (Id == SelectionID && !pageClosed)
+                SessionTrace.Note("Submitting selection", string.IsNullOrWhiteSpace(ItemText) ? "Type " + SelType : ItemText);
             return true;
         }
 
         void IPropertyManagerPage2Handler9.OnTextboxChanged(int Id, string Text)
         {
-            if (Id == TextBoxLinkNameID)
+            if (Id == TextBoxJointNameID) QueueDraft();
+            if (Id == TextBoxLinkNameID && !automaticallySwitched && !pageClosed &&
+                Tree?.SelectedNode is LinkNode node)
             {
-                LinkNode node = (LinkNode)Tree.SelectedNode;
-                node.Text = PMTextBoxLinkName.Text;
-                node.Name = PMTextBoxLinkName.Text;
+                node.Text = Text;
+                node.Name = Text;
+                activeLinkName = Text;
+                QueueDraft();
             }
         }
 
@@ -507,14 +596,14 @@ namespace SW2URDF.URDFExport
         {
             try
             {
-                if (!automaticallySwitched && e.Node != null)
+                if (!automaticallySwitched && !pageClosed && e.Node != null)
                 {
                     SwitchActiveNodes((LinkNode)e.Node);
                 }
-                automaticallySwitched = false;
             }
             catch (Exception ex)
             {
+                SessionTrace.Fail("Switching links", ex);
                 logger.Error("Exception caught on tree view AfterSelect ", ex);
                 MessageBox.Show("There was a problem with the property manager: \n\"" +
                     ex.Message + "\"\nEmail your maintainer with the log file found at " +
@@ -531,7 +620,7 @@ namespace SW2URDF.URDFExport
         //When a keyboard key is pressed on the tree
         private void TreeKeyDown(object sender, KeyEventArgs e)
         {
-            if (rightClickedNode.IsEditing)
+            if (rightClickedNode != null && rightClickedNode.IsEditing)
             {
                 if (e.KeyCode == Keys.Enter)
                 {
@@ -550,6 +639,7 @@ namespace SW2URDF.URDFExport
             try
             {
                 CreateNewNodes(rightClickedNode, 1);
+                QueueDraft();
             }
             catch (Exception ex)
             {
@@ -567,6 +657,7 @@ namespace SW2URDF.URDFExport
             {
                 LinkNode parent = (LinkNode)rightClickedNode.Parent;
                 parent.Nodes.Remove(rightClickedNode);
+                QueueDraft();
             }
             catch (Exception ex)
             {
@@ -620,9 +711,8 @@ namespace SW2URDF.URDFExport
                 // Retrieve the client coordinates of the mouse position.
                 Point targetPoint = Tree.PointToClient(new Point(e.X, e.Y));
 
-                // Select the node at the mouse position.
-                Tree.SelectedNode = Tree.GetNodeAt(targetPoint);
-                e.Effect = DragDropEffects.Move;
+                // Hovering must not clear and rebuild the assembly selection.
+                e.Effect = Tree.GetNodeAt(targetPoint) == null ? DragDropEffects.None : DragDropEffects.Move;
             }
             catch (Exception ex)
             {
@@ -640,9 +730,8 @@ namespace SW2URDF.URDFExport
                 // Retrieve the client coordinates of the mouse position.
                 Point targetPoint = Tree.PointToClient(new Point(e.X, e.Y));
 
-                // Select the node at the mouse position.
-                Tree.SelectedNode = Tree.GetNodeAt(targetPoint);
-                e.Effect = DragDropEffects.Move;
+                // Hovering must not clear and rebuild the assembly selection.
+                e.Effect = Tree.GetNodeAt(targetPoint) == null ? DragDropEffects.None : DragDropEffects.Move;
             }
             catch (Exception ex)
             {
@@ -672,9 +761,14 @@ namespace SW2URDF.URDFExport
             // If the it was dropped into the box itself, but not onto an actual node
             targetNode = targetNode ?? (LinkNode)Tree.TopNode;
 
+            if (targetNode == null || draggedNode.IsBaseNode) return;
+            for (TreeNode parent = targetNode; parent != null; parent = parent.Parent)
+                if (parent == draggedNode) return;
+
             draggedNode.Remove();
             targetNode.Nodes.Add(draggedNode);
             targetNode.ExpandAll();
+            QueueDraft();
         }
 
         private void TreeDragDrop(object sender, DragEventArgs e)
@@ -754,7 +848,7 @@ namespace SW2URDF.URDFExport
             tip = "Enter the name of the joint";
             options = (int)swAddControlOptions_e.swControlOptions_Visible;
             PMTextBoxJointName = (PropertyManagerPageTextbox)PMGroup.AddControl2(
-                TextBoxLinkNameID, (short)(controlType), caption, (short)alignment, (int)options, tip);
+                TextBoxJointNameID, (short)(controlType), caption, (short)alignment, (int)options, tip);
 
             //Create the global origin coordinate sys label
             controlType = (int)swPropertyManagerPageControlType_e.swControlType_Label;
@@ -812,7 +906,7 @@ namespace SW2URDF.URDFExport
             alignment = (int)swPropertyManagerPageControlLeftAlign_e.swControlAlign_Indent;
             options = (int)swAddControlOptions_e.swControlOptions_Visible;
             PMComboBoxAxes = (PropertyManagerPageCombobox)PMGroup.AddControl2(
-                ComboBoxCoordSysID, (short)controlType, caption, (short)alignment, (int)options, tip);
+                ComboBoxAxesID, (short)controlType, caption, (short)alignment, (int)options, tip);
             PMComboBoxAxes.Style =
                 (int)swPropMgrPageComboBoxStyle_e.swPropMgrPageComboBoxStyle_EditBoxReadOnly;
 
@@ -823,7 +917,7 @@ namespace SW2URDF.URDFExport
             alignment = (int)swPropertyManagerPageControlLeftAlign_e.swControlAlign_LeftEdge;
             options = (int)swAddControlOptions_e.swControlOptions_Visible;
             PMLabelJointType = (PropertyManagerPageLabel)PMGroup.AddControl2(
-                LabelAxesID, (short)controlType, caption, (short)alignment, (int)options, tip);
+                LabelJointTypeID, (short)controlType, caption, (short)alignment, (int)options, tip);
 
             // Create pull down menu for joint type
             controlType = (int)swPropertyManagerPageControlType_e.swControlType_Combobox;
@@ -832,11 +926,10 @@ namespace SW2URDF.URDFExport
             alignment = (int)swPropertyManagerPageControlLeftAlign_e.swControlAlign_Indent;
             options = (int)swAddControlOptions_e.swControlOptions_Visible;
             PMComboBoxJointType = (PropertyManagerPageCombobox)PMGroup.AddControl2(
-                ComboBoxCoordSysID, (short)controlType, caption, (short)alignment, (int)options, tip);
+                ComboBoxJointTypeID, (short)controlType, caption, (short)alignment, (int)options, tip);
             PMComboBoxJointType.Style =
                 (int)swPropMgrPageComboBoxStyle_e.swPropMgrPageComboBoxStyle_EditBoxReadOnly;
-            PMComboBoxJointType.AddItems(new string[] {
-                "Automatically Detect", "continuous", "revolute", "prismatic", "fixed" });
+            PMComboBoxJointType.AddItems(JointTypes);
 
             //Create the selection box label
             controlType = (int)swPropertyManagerPageControlType_e.swControlType_Label;
@@ -963,6 +1056,7 @@ namespace SW2URDF.URDFExport
             Tree = new TreeView
             {
                 Height = 163,
+                HideSelection = false,
                 Visible = true
             };
 
@@ -988,12 +1082,8 @@ namespace SW2URDF.URDFExport
             //renameChild.Click += new System.EventHandler(this.renameChild_Click);
             //docMenu.Items.AddRange(new ToolStripMenuItem[] { addChild, removeChild, renameChild });
             docMenu.Items.AddRange(new ToolStripMenuItem[] { addChild, removeChild });
-            LinkNode node = CreateEmptyNode(null);
-            node.ContextMenuStrip = docMenu;
-            Tree.Nodes.Add(node);
-            Tree.SelectedNode = Tree.Nodes[0];
-            PMSelection.SetSelectionFocus();
-            PMPage.SetFocus(dotNetTree);
+            // LoadConfigTree supplies the initial node. Avoid capturing an empty placeholder.
+            // AfterActivation focuses the selection box once the host has shown it.
         }
 
         #region Not implemented handler methods
@@ -1015,8 +1105,8 @@ namespace SW2URDF.URDFExport
 
         void IPropertyManagerPage2Handler9.OnComboboxSelectionChanged(int Id, int Item)
         {
-            logger.Info("OnComboboxSelectionChanged called. This method no longer throws an " +
-                "Exception. It just silently does nothing. Ok, except for this logging message");
+            SessionTrace.Note("Option changed", "Control " + Id + ", index " + Item);
+            QueueDraft();
         }
 
         void IPropertyManagerPage2Handler9.OnGroupCheck(int Id, bool Checked)
@@ -1139,8 +1229,44 @@ namespace SW2URDF.URDFExport
 
         void IPropertyManagerPage2Handler9.AfterClose()
         {
-            logger.Info("AfterClose called. This method no longer throws an Exception. It just " +
-                "silently does nothing. Ok, except for this logging message");
+            if (pageClosed) return;
+            pageClosed = true;
+            StopRecovery();
+            string reason = ReasonName(closeReason);
+            try
+            {
+                SessionTrace.Note("AfterClose", reason);
+                if (closeReason == (int)swPropertyManagerPageCloseReasons_e.swPropertyManagerPageClose_Okay &&
+                    pendingRoot != null)
+                {
+                    SessionTrace.Note("Saving configuration");
+                    SaveConfigTree(ActiveSWModel, pendingRoot, false);
+                    SessionTrace.Note("Configuration saved");
+                    ClearDraft();
+                    if (exporting) ContinueExport(pendingRoot);
+                }
+                else if (closeReason == (int)swPropertyManagerPageCloseReasons_e.swPropertyManagerPageClose_Cancel)
+                {
+                    SessionTrace.Note("Canceled");
+                    ClearDraft();
+                }
+                else
+                {
+                    SessionTrace.Note("Panel dismissed", reason + (hasDraft ? " | Draft available" : ""));
+                }
+            }
+            catch (Exception ex)
+            {
+                SessionTrace.Fail("Finishing configuration", ex);
+                logger.Error("Configuration or export failed", ex);
+                MessageBox.Show("Could not finish the URDF configuration.\n" + ex.Message);
+            }
+            finally
+            {
+                SessionTrace.Stop(reason);
+                Finished?.Invoke();
+                Finished = null;
+            }
         }
 
         int IPropertyManagerPage2Handler9.OnActiveXControlCreated(int Id, bool Status)

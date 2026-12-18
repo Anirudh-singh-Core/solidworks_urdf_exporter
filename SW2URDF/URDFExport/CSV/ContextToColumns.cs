@@ -1,4 +1,4 @@
-﻿using System.Collections.Specialized;
+using System.Collections.Specialized;
 
 namespace SW2URDF.URDFExport.CSV
 {
@@ -58,6 +58,7 @@ namespace SW2URDF.URDFExport.CSV
             { "Link.Joint.Origin.rpy.p","Joint Origin Pitch"},
             { "Link.Joint.Origin.rpy.y","Joint Origin Yaw"},
             { "Link.Joint.ParentLink.link",KeyParentLink},
+            { "Link.Joint.ChildLink.link","Child"},
             { "Link.Joint.Axis.xyz.x", "Joint Axis X"},
             { "Link.Joint.Axis.xyz.y", "Joint Axis Y"},
             { "Link.Joint.Axis.xyz.z", "Joint Axis Z"},
